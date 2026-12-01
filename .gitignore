@@ -1,0 +1,25 @@
+# Virtual environment
+.my_venv/
+venv/
+env/
+
+# Python & Django artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.sqlite3
+*.sqlite3-journal
+*.log
+local_settings.py
+.env
+.env.*
+
+# Media & static (keep or adjust based on your setup)
+BackEnd/media/
+BackEnd/staticfiles/
+
+# IDE & OS clutter
+.vscode/
+.idea/
+*.DS_Store
+Thumbs.db
