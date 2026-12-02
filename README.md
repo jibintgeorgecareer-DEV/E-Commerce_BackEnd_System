@@ -54,7 +54,7 @@ There is no frontend. All endpoints were built and tested with **Postman**.
 | Framework       | Django, Django REST Framework                |
 | Auth            | JWT (`djangorestframework-simplejwt`)        |
 | Database        | SQLite                                       |
-| Payments        | Razorpay flow simulated with Python `random` |
+| Payments        | Razorpay workflow simulated in `order/razorpay.py` |
 | API Testing     | Postman                                      |
 
 ---
@@ -223,10 +223,12 @@ Used by customers to browse and discover products.
 
 | Method | Endpoint                | Description                                        | Auth Required |
 |--------|-------------------------|----------------------------------------------------|---------------|
-| POST   | `/order/create-order/`  | Create an order and receive a (mock) Razorpay gateway order ID | Yes |
-| POST   | `/order/pay/`           | Verify payment and confirm the order               | Yes           |
+| POST   | `/order/create-order/`  | Create a `PENDING` order and receive a (mock) Razorpay gateway order ID | Yes |
+| POST   | `/order/pay/`           | Pay for the order, verify the signature, confirm the order | Yes   |
 
 #### `POST /order/create-order/`
+
+Stage 1: the customer places the order. The backend checks stock, calculates the total, asks the mock Razorpay for a gateway order ID, and saves the order as `PENDING`. Stock is **not** reduced at this stage.
 
 **Request body**
 
@@ -246,26 +248,31 @@ Used by customers to browse and discover products.
   "message": "Order created successfully",
   "order_id": 12,
   "total_amount": "2499.00",
-  "Razorpay gateway ID": "razorpay_gateway_ORDER_ID482913",
+  "gateway_order_id": "order_a1b2c3d4e5f6",
   "status": "PENDING"
 }
 ```
 
 **Error responses** (`400 Bad Request`)
 
-- `items` missing: asks for an item list, for example `[{'product_id': 1, 'quantity': 2}]`
-- Requested quantity is more than available: `"Only <n> stocks left!"`
+- `items` missing: `"Item list required! Example: [{'product_id': 1, 'quantity': 2}]"`
+- A `product_id` does not exist: `"Product with id <id> does not exist."`
+- Requested quantity is more than available: `"Only <n> stock left for <product name>!"`
 
 #### `POST /order/pay/`
+
+Stages 2 and 3: the customer pays at the (mock) Razorpay cashier, then the backend verifies the signature on the receipt. Only the user who created the order can pay for it.
 
 **Request body**
 
 ```json
 {
   "order_id": 12,
-  "gateway_order_id": "razorpay_gateway_ORDER_ID482913"
+  "gateway_order_id": "order_a1b2c3d4e5f6"
 }
 ```
+
+Optional: add `"success": false` to simulate a failed payment (useful for testing). It defaults to `true`.
 
 **Success response** (`201 Created`)
 
@@ -274,51 +281,66 @@ Used by customers to browse and discover products.
   "Message": "Payment verified & Order placed",
   "Payment ID": 7,
   "Order ID": 12,
-  "Payment Gateway ID": "razorpay_gateway_PAYMENT_ID521",
-  "Gateway Signature": "razorpay_signature__b'...'",
+  "Gateway Payment ID": "pay_9f8e7d6c5b4a",
+  "Gateway Signature": "3b1f...e9a2",
   "Amount Paid": "2499.00",
   "Order Status": "PAID"
 }
 ```
 
-**Error responses** (`400 Bad Request`)
+**Error responses**
 
-- Order is already paid: `"This order is already paid"`
-- `gateway_order_id` does not match the one created for the order: `"Invalid Razorpay ID!"`
+| Status | Message                                              | Reason                                           |
+|--------|------------------------------------------------------|--------------------------------------------------|
+| 404    | `"Order not found"`                                  | Order does not exist or belongs to another user  |
+| 400    | `"This order is already paid"`                       | Order status is already `PAID`                   |
+| 400    | `"Invalid gateway order id!"`                        | `gateway_order_id` does not match the order      |
+| 400    | `"Only <n> stock left for <product name>!"`          | Stock ran out between ordering and paying        |
+| 400    | `"Payment verification failed"`                      | Signature check failed, order status becomes `FAILED` |
 
 ---
 
 ## Razorpay Mock Payment Flow
 
-Razorpay is **not** connected to the real service. Its behaviour is cloned in `order/razorpay.py` using Python's `random` module, so the full payment flow can be built and tested without a Razorpay account.
+Razorpay is **not** connected to the real service. Its behaviour is cloned in `order/razorpay.py`, so the full payment workflow can be built and tested without a Razorpay account.
 
-| Function                 | What it generates                                       |
-|--------------------------|---------------------------------------------------------|
-| `razorpay_order_id()`    | A fake gateway order ID, e.g. `razorpay_gateway_ORDER_ID482913` |
-| `razorpay_payment_id()`  | A fake payment ID, e.g. `razorpay_gateway_PAYMENT_ID521` |
-| `razorpay_signature()`   | A fake signature made from random bytes                 |
+Think of the backend as a **shop** and Razorpay as a separate **cashier**. The shop never handles money. It only checks that the cashier confirms the payment.
+
+| Function in `razorpay.py`           | Role                                                                    |
+|-------------------------------------|-------------------------------------------------------------------------|
+| `create_order()`                    | Cashier opens a bill and returns a gateway order ID                     |
+| `pay(order_id, success=True)`       | Customer pays; returns a `payment_id` and a `signature` (the receipt)   |
+| `make_signature(order_id, payment_id)` | Creates the "stamp": a SHA-256 hash of order ID + payment ID + a secret key |
+| `verify(order_id, payment_id, signature)` | Shop re-creates the stamp and checks it matches the one received  |
 
 **Flow**
 
 ```
-Customer            Backend (order app)              razorpay.py (mock)
-   |                        |                               |
-   | POST /order/create-order/                              |
-   |----------------------->| razorpay_order_id() --------->|
-   |                        |<------------- gateway_order_id|
-   |<-----------------------| Order saved as PENDING        |
-   |                        |                               |
-   | POST /order/pay/       |                               |
-   |----------------------->| razorpay_payment_id() ------->|
-   |                        | razorpay_signature() -------->|
-   |                        |<------- payment_id, signature |
-   |<-----------------------| Payment saved, Order = PAID   |
+Customer            Backend (order app)                razorpay.py (mock)
+   |                        |                                 |
+   | POST /order/create-order/                                |
+   |----------------------->| check stock, calculate total    |
+   |                        | create_order() ---------------->|
+   |                        |<------------- gateway_order_id  |
+   |<-----------------------| Order saved as PENDING          |
+   |                        |                                 |
+   | POST /order/pay/       |                                 |
+   |----------------------->| pay() -------------------------->|
+   |                        |<------- payment_id + signature  |
+   |                        | verify() ---------------------->|
+   |                        |<------------- genuine / fake    |
+   |<-----------------------| genuine: Payment saved,         |
+   |                        |          stock reduced, PAID    |
+   |                        | fake:    order marked FAILED    |
 ```
 
-1. **Create order:** the backend calculates the total, creates the order with status `PENDING`, and stores the mock gateway order ID.
-2. **Pay:** the backend checks that the submitted gateway order ID matches the order, generates a mock payment ID and signature, saves a `Payment` record, and marks the order `PAID`.
+1. **Create order:** the backend checks stock, calculates the total, gets a gateway order ID from `create_order()`, and saves the order as `PENDING`.
+2. **Pay:** the backend confirms the order belongs to the user, is not already paid, and matches the gateway order ID. It then calls `pay()` to get a payment ID and signature.
+3. **Verify:** the backend calls `verify()`. If the signature is genuine, it saves a `Payment` record, reduces product stock and marks the order `PAID`. Otherwise the order is marked `FAILED`.
 
-To move to real payments later, replace the functions in `order/razorpay.py` with the official Razorpay SDK and verify the signature on the server.
+**How the signature works:** only the cashier (Razorpay) and the shop (our server) know the secret key. Both mix the order ID, payment ID and secret key and hash the result. If the two hashes match, the receipt is genuine, so nobody can mark an order paid by sending made-up values.
+
+To move to real payments later, replace the functions in `order/razorpay.py` with the official Razorpay SDK. Real Razorpay uses HMAC-SHA256 for signatures, and the payment itself happens in Razorpay Checkout on the frontend.
 
 ---
 
@@ -330,14 +352,14 @@ To move to real payments later, replace the functions in `order/razorpay.py` wit
 4. Add a few products with `/vendor/api-add_product/`.
 5. Log in as the Customer and browse with `/store/api-all-products/`.
 6. Add items to the cart, or call `/order/create-order/` directly.
-7. Call `/order/pay/` with the `order_id` and `gateway_order_id` from step 6.
+7. Call `/order/pay/` with the `order_id` and `gateway_order_id` from step 6. Expect status `PAID` and reduced stock.
+8. To test failure, create another order and call `/order/pay/` with `"success": false`. Expect a 400 and status `FAILED`.
 
 ---
 
 ## Future Improvements
 
 - Integrate the real Razorpay SDK with server-side signature verification
-- Reduce stock only after successful payment
 - Order status tracking for shipping and delivery
 - Pagination for product lists
 - Product images and reviews
