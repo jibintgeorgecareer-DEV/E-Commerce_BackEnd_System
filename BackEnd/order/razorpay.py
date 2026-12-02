@@ -1,26 +1,34 @@
-import random
+"""
+Mock Razorpay
+  1. a bill number         -> create_order()
+  2. a receipt + stamp     -> pay()
+  3. a check of the stamp  -> verify()
+"""
+import hashlib
+import secrets
 
-def razorpay_order_id():
-
-    random_number = random.randint(199999, 999999)
-    gateway_id = 'razorpay_gateway_ORDER_ID' + str(random_number)
-
-    return gateway_id
-
-def razorpay_payment_id():
-
-    random_number = random.randint(100, 999)
-    payment_id = 'razorpay_gateway_PAYMENT_ID' + str(random_number)
-
-    return payment_id
+# Secret known only to the (Razorpay) and the shop (our server)
+SECRET_KEY = "mock_razorpay_secret"
 
 
-def razorpay_signature():
-
-    num = random.randint(10, 100)
-    random_number = random.randbytes(num)
-    signature = 'razorpay_signature__' + str(random_number)
-
-    return signature
+def create_order():
+    return "order_" + secrets.token_hex(6)
 
 
+def make_signature(order_id, payment_id):
+    text = order_id + "|" + payment_id + "|" + SECRET_KEY
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def pay(order_id, success=True):
+    payment_id = "pay_" + secrets.token_hex(6)
+    signature = make_signature(order_id, payment_id)
+
+    if not success:
+        signature = "fake_" + signature   # simulate a failed / tampered payment
+
+    return payment_id, signature
+
+
+def verify(order_id, payment_id, signature):
+    return make_signature(order_id, payment_id) == signature

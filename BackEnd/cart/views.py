@@ -117,7 +117,7 @@ class OrderCartItemView(APIView):
                 )
             total_amount += item.product.price * item.quantity
 
-        gateway_id = razorpay.razorpay_order_id()
+        gateway_id = razorpay.create_order()
 
         order = Order.objects.create(
             user=request.user,
@@ -149,15 +149,6 @@ class OrderCartItemView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-
-
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
-from rest_framework.views import APIView
-
-from .models import Cart, CartItem
-
 
 class ListCartView(APIView):
     permission_classes = [IsAuthenticated]
